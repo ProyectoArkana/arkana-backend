@@ -1,11 +1,15 @@
 {
   "name": "arkana-backend",
   "version": "1.0.0",
+  "description": "Backend de Arkana TCG: microservicios Node.js para un juego de cartas coleccionables con NFC y batallas 1 vs 1 en tiempo real.",
   "private": true,
   "workspaces": [
     "packages/*",
     "services/*"
   ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "concurrently -n gateway,auth,users,cards,queue,match -c cyan,green,yellow,magenta,blue,red \"npm:dev:gateway\" \"npm:dev:auth\" \"npm:dev:users\" \"npm:dev:cards\" \"npm:dev:queue\" \"npm:dev:match\"",
     "dev:gateway": "npm run dev --workspace=@arkana/api-gateway",
@@ -21,8 +25,14 @@
     "start:cards": "npm run start --workspace=@arkana/card-service",
     "start:queue": "npm run start --workspace=@arkana/matchmaking-service",
     "start:match": "npm run start --workspace=@arkana/match-service",
+    "start:cloud": "node scripts/start-cloud.js",
     "tag:register": "node scripts/register-tag.js",
+    "db:migrate": "node scripts/migrate.js",
     "test": "node --test \"services/match-service/test/*.test.js\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ProyectoArkana/arkana-backend.git"
   },
   "keywords": [],
   "author": "",
