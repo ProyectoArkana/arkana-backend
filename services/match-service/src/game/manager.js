@@ -124,9 +124,7 @@ function createMatchManager({ repo, onChange = () => {}, graceMs = 30000, rng = 
       if (ids.length !== engine.DECK_SIZE || ids.some((id) => !id)) {
         throw new engine.EngineError('BAD_DECK', `Debes escanear exactamente ${engine.DECK_SIZE} cartas`);
       }
-      if (new Set(ids).size !== ids.length) {
-        throw new engine.EngineError('DUPLICATE_CARD', 'No puedes usar la misma carta física dos veces');
-      }
+      engine.checkCopies(ids); // el mismo chip puede repetirse hasta MAX_COPIES_PER_CARD veces
 
       const found = await repo.findCardsByNfcIds(ids);
       const missing = ids.find((id) => !found[id]);

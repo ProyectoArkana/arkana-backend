@@ -15,6 +15,30 @@
 // si el primero deja fuera de combate al rival, el ataque del rival ya no ocurre).
 
 const DECK_SIZE = 5;
+
+// Veces que el MISMO chip físico puede ir en un equipo. Se configura en .env con
+// MAX_COPIES_PER_CARD (1 = sin repetir, 5 = sin límite). Se lee en cada llamada para
+// respetar el .env aunque este módulo se cargue antes que dotenv.
+function maxCopiesPerCard() {
+  const n = Number(process.env.MAX_COPIES_PER_CARD);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, DECK_SIZE) : 2;
+}
+
+// Valida que ningún chip se repita más de lo permitido en el equipo
+function checkCopies(nfcIds) {
+  const max = maxCopiesPerCard();
+  const counts = new Map();
+  for (const id of nfcIds) {
+    const n = (counts.get(id) || 0) + 1;
+    counts.set(id, n);
+    if (n > max) {
+      throw new EngineError(
+        'DUPLICATE_CARD',
+        max === 1 ? 'No puedes usar la misma carta física dos veces' : `Cada carta física puede ir como máximo ${max} veces en tu equipo`,
+      );
+    }
+  }
+}
 const SHIELDS_PER_PLAYER = 2;
 // Maná que recupera la carta activa al final de cada turno. (El documento define maná y costo de
 // habilidad pero no la regeneración; es un solo número, ajústalo aquí.)
@@ -48,6 +72,10 @@ function makeBattleCard(row) {
     skillManaCost: row.skill_mana_cost,
     skillPower: row.skill_power,
     imageUrl: row.image_url ?? null,
+    // Solo visual (la app dibuja el arte y el marco); no interviene en el daño.
+    slug: row.slug ?? null,
+    art: row.art ?? row.slug ?? null,
+    rarity: row.rarity ?? 0,
     fainted: false,
   };
 }
@@ -350,6 +378,8 @@ function abandon(match) {
 
 module.exports = {
   DECK_SIZE,
+  maxCopiesPerCard,
+  checkCopies,
   SHIELDS_PER_PLAYER,
   MANA_REGEN_PER_TURN,
   EngineError,
