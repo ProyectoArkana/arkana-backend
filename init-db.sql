@@ -46,7 +46,12 @@ CREATE TABLE IF NOT EXISTS cards (
   skill_name       VARCHAR(50)  NOT NULL,
   skill_mana_cost  INT NOT NULL CHECK (skill_mana_cost >= 0),
   skill_power      INT NOT NULL CHECK (skill_power >= 0),
-  image_url        TEXT
+  image_url        TEXT,
+  -- Solo visual (no interviene en el combate):
+  slug             VARCHAR(50) UNIQUE,  -- clave del arte empaquetado en la app (assets/cards)
+  rarity           SMALLINT NOT NULL DEFAULT 0 CHECK (rarity BETWEEN 0 AND 3), -- 0 común … 3 legendaria
+  lore             TEXT,
+  art              VARCHAR(50)          -- arte empaquetado en la app (físicas -> personaje de Godot)
 );
 
 -- ------------------------------------------------------------

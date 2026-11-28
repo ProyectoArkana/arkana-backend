@@ -16,7 +16,7 @@ async function main() {
   try {
     if (!first || first === 'list') {
       const { rows } = await pool.query(
-        `SELECT c.id, c.name, c.element,
+        `SELECT c.id, c.slug, c.name, c.element, c.rarity,
                 (SELECT count(*) FROM nfc_tags t WHERE t.card_id = c.id)::int AS chips
          FROM cards c ORDER BY c.id`,
       );
@@ -34,7 +34,7 @@ async function main() {
 
     const byId = /^\d+$/.test(second);
     const { rows } = await pool.query(
-      byId ? 'SELECT id, name FROM cards WHERE id = $1' : 'SELECT id, name FROM cards WHERE lower(name) = lower($1)',
+      byId ? 'SELECT id, name FROM cards WHERE id = $1' : 'SELECT id, name FROM cards WHERE lower(name) = lower($1) OR slug = lower($1)',
       [byId ? Number(second) : second],
     );
     if (rows.length === 0) {
@@ -48,7 +48,7 @@ async function main() {
        ON CONFLICT (nfc_id) DO UPDATE SET card_id = EXCLUDED.card_id`,
       [nfcId, rows[0].id],
     );
-    console.log(`✅ Chip ${nfcId} -> #${rows[0].id} ${rows[0].name}`);
+    console.log(`Chip registrado: ${nfcId} -> #${rows[0].id} ${rows[0].name}`);
   } finally {
     await pool.end();
   }
