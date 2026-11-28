@@ -1,168 +1,233 @@
-# Arkana TCG — Backend
+# Arkana TCG - Backend
 
-Backend del juego de cartas coleccionables **Arkana TCG**: cartas físicas con chip **NFC** que se escanean desde una app móvil para pelear batallas **1 vs 1** en línea.
+Servidor del juego de cartas coleccionables **Arkana TCG**. Las cartas son físicas y llevan un chip **NFC**: el jugador las escanea con la aplicación móvil para armar su equipo y combatir en línea en batallas **1 vs 1** por turnos.
 
-Arquitectura de **microservicios en un monorepo** (Node.js + PostgreSQL). Este repositorio contiene todo el servidor; la app móvil vive en [`ArkanaMobile`](https://github.com/ProyectoArkana/ArkanaMobile).
+Este repositorio contiene el backend completo: una arquitectura de **microservicios en un monorepo** (Node.js y PostgreSQL), la infraestructura como código para **Azure** (Terraform) y los datos del catálogo de cartas. La aplicación móvil se encuentra en el repositorio [`ArkanaMobile`](https://github.com/ProyectoArkana/ArkanaMobile).
 
-> Alcance actual: **prototipo (MVP)**.
+**Estado:** prototipo funcional (MVP) desplegado en Azure.
 
 ---
 
 ## Tabla de contenido
 
-1. [Cómo funciona el juego](#cómo-funciona-el-juego)
+1. [Descripción funcional](#descripción-funcional)
 2. [Arquitectura](#arquitectura)
-3. [Requisitos](#requisitos)
-4. [Instalación paso a paso](#instalación-paso-a-paso)
-5. [Variables de entorno](#variables-de-entorno)
-6. [Base de datos y cartas](#base-de-datos-y-cartas)
-7. [Ejecución](#ejecución)
-8. [Red, puertos y túneles](#red-puertos-y-túneles)
-9. [Pruebas](#pruebas)
-10. [API REST](#api-rest)
-11. [Protocolo de batalla (WebSockets)](#protocolo-de-batalla-websockets)
-12. [Reglas del juego implementadas](#reglas-del-juego-implementadas)
-13. [Modelo de datos](#modelo-de-datos)
-14. [Estructura del repositorio](#estructura-del-repositorio)
-15. [Solución de problemas](#solución-de-problemas)
-16. [Flujo de trabajo con Git](#flujo-de-trabajo-con-git)
+3. [Tecnologías](#tecnologías)
+4. [Requisitos](#requisitos)
+5. [Instalación local](#instalación-local)
+6. [Variables de entorno](#variables-de-entorno)
+7. [Base de datos y catálogo de cartas](#base-de-datos-y-catálogo-de-cartas)
+8. [Ejecución y scripts](#ejecución-y-scripts)
+9. [API REST](#api-rest)
+10. [Protocolo en tiempo real (WebSockets)](#protocolo-en-tiempo-real-websockets)
+11. [Reglas del juego](#reglas-del-juego)
+12. [Pruebas](#pruebas)
+13. [Despliegue en Azure](#despliegue-en-azure)
+14. [Conexión desde la aplicación móvil](#conexión-desde-la-aplicación-móvil)
+15. [Seguridad](#seguridad)
+16. [Estructura del repositorio](#estructura-del-repositorio)
+17. [Solución de problemas](#solución-de-problemas)
+18. [Flujo de trabajo con Git](#flujo-de-trabajo-con-git)
+19. [Limitaciones conocidas y trabajo futuro](#limitaciones-conocidas-y-trabajo-futuro)
 
 ---
 
-## Cómo funciona el juego
+## Descripción funcional
 
-1. El jugador inicia sesión en la app y entra al **matchmaking**, que lo conecta con otro jugador en una sala virtual.
-2. En la fase **Pick**, cada jugador escanea físicamente las **5 cartas** de su equipo. El equipo es efímero: **no se guarda en la base de datos**, solo existe en la memoria del servidor mientras dura la partida.
-3. El combate es por turnos. En cada turno se elige una acción: **atacar**, hacer **switch** con una carta de la banca o activar un **escudo** (2 por jugador y partida).
-4. Gana quien reduce a 0 el HP de las 5 cartas del rival.
-5. Las cartas **no tienen dueño**: se pueden prestar. El `nfc_id` del chip solo sirve para validar que la carta no es falsa y apuntar al catálogo.
-6. Cada carta escaneada se desbloquea en la **Galería** del usuario (informativa y persistente, accesible desde cualquier dispositivo).
+1. **Cuenta.** El usuario se registra o inicia sesión y recibe un token JWT.
+2. **Galería.** Cada carta física que escanea se valida contra el registro de chips y se desbloquea en su galería personal, que es informativa y persistente.
+3. **Emparejamiento.** El jugador entra a una cola que lo conecta con otro jugador en una sala 1 vs 1.
+4. **Selección de equipo.** Cada jugador escanea las **5 cartas** de su equipo. El equipo es efímero: solo vive en la memoria del servidor mientras dura la partida.
+5. **Combate.** En cada turno ambos jugadores eligen en secreto una acción: **atacar**, **cambiar** de carta o activar uno de sus **2 escudos**. El servidor resuelve el turno y envía a cada jugador su vista del estado.
+6. **Resultado.** Gana quien deja sin vida a las 5 cartas del rival. Solo el resultado final se guarda en el historial y actualiza victorias y derrotas.
+
+Las cartas **no tienen dueño**: se pueden prestar e intercambiar. El identificador del chip (`nfc_id`) solo sirve para comprobar que la carta es auténtica y para obtener sus atributos del catálogo.
 
 ---
 
 ## Arquitectura
 
-Todo el tráfico de la app (REST **y** WebSockets) entra por el **API Gateway, puerto 3000**.
+Toda la comunicación de la aplicación, tanto REST como WebSockets, entra por un único punto: el **API Gateway** (puerto 3000).
 
-| Servicio | Puerto | Responsabilidad |
+```mermaid
+flowchart LR
+  APP[Aplicación móvil<br/>React Native] -->|HTTPS REST| GW
+  APP -->|WSS /ws/queue| GW
+  APP -->|WSS /ws/battle| GW
+
+  subgraph Backend
+    GW[api-gateway :3000<br/>JWT, rate limit, proxy]
+    AUTH[auth-service :3001]
+    USERS[user-service :3002]
+    CARDS[card-service :3003]
+    QUEUE[matchmaking-service :3004]
+    MATCH[match-service :3005]
+  end
+
+  GW --> AUTH
+  GW --> USERS
+  GW --> CARDS
+  GW --> QUEUE
+  GW --> MATCH
+  QUEUE -->|POST /internal/matches| MATCH
+
+  AUTH --> DB[(PostgreSQL)]
+  USERS --> DB
+  CARDS --> DB
+  MATCH --> DB
+```
+
+| Componente | Puerto | Responsabilidad |
 |---|---|---|
-| `api-gateway` | 3000 | Único punto de entrada. Verifica el JWT, inyecta la identidad del usuario y hace proxy. Rate limiting. |
-| `auth-service` | 3001 | Registro y login. JWT **stateless** (sin tablas de sesión ni refresh tokens). |
-| `user-service` | 3002 | Perfil, victorias/derrotas e historial de partidas. |
-| `card-service` | 3003 | Catálogo, validación de chips NFC y Galería personal. |
-| `matchmaking-service` | 3004 | Cola de emparejamiento en memoria (Socket.IO). Al emparejar pide una sala a `match-service`. |
-| `match-service` | 3005 | Pick y batalla 1 vs 1 **autoritativa** (en memoria, Socket.IO). Guarda solo el resultado final. |
-| `packages/shared` | — | Código común: pool de PostgreSQL, JWT, lectura del `.env`, normalización de UID NFC. |
+| `api-gateway` | 3000 | Único punto de entrada. Verifica el JWT, inyecta la identidad del usuario, aplica límites de peticiones y redirige REST y WebSockets. |
+| `auth-service` | 3001 | Registro e inicio de sesión. Emite JWT sin estado (sin tablas de sesión). |
+| `user-service` | 3002 | Perfil, victorias, derrotas e historial de partidas. |
+| `card-service` | 3003 | Catálogo, validación de chips NFC y galería personal. |
+| `matchmaking-service` | 3004 | Cola de emparejamiento en memoria (Socket.IO). Al emparejar, solicita una sala a `match-service`. |
+| `match-service` | 3005 | Selección de equipo y combate 1 vs 1 con servidor autoritativo (Socket.IO). Persiste solo el resultado final. |
+| `packages/shared` | - | Código común: conexión a PostgreSQL, JWT, lectura del `.env`, normalización de UID NFC y middleware. |
 
-```
-App ──HTTP  /api/auth | users | cards ──▶ Gateway ──▶ servicios REST
-App ──WS    /ws/queue  ────────────────▶ Gateway ──▶ matchmaking-service ──POST /internal/matches──▶ match-service
-App ──WS    /ws/battle ────────────────▶ Gateway ──▶ match-service
-```
+### Decisiones de diseño
 
-Decisiones de diseño:
+- **Servidor autoritativo.** El cliente solo envía intenciones (`attack`, `shield`, `switch`). El servidor calcula el daño, el orden de los turnos y el resultado, por lo que el cliente no puede alterar las reglas. Los `nfc_id` nunca se envían a la aplicación.
+- **Identidad derivada del JWT.** El gateway descarta cualquier encabezado de identidad que envíe el cliente y agrega el suyo a partir del token. Los WebSockets validan el token en el handshake.
+- **Estado de juego en memoria.** La cola de emparejamiento y las partidas viven en memoria, de acuerdo con la especificación de equipos efímeros. Por ello el backend se ejecuta en **una sola instancia**.
+- **Una única base de datos relacional.** PostgreSQL guarda usuarios, catálogo, chips, galería e historial. No hay tablas de sesión.
+- **Comunicación interna protegida.** `matchmaking-service` crea salas en `match-service` mediante una ruta interna protegida con `INTERNAL_API_KEY`.
 
-- **Servidor autoritativo**: el cliente solo envía intenciones (`attack`, `shield`, `switch`); el servidor calcula todo y manda a cada jugador su vista del estado. Nunca se envía el `nfc_id` de las cartas al cliente.
-- **Identidad solo desde el JWT**: el gateway descarta cualquier `x-user-id` que mande el cliente y pone el suyo; los sockets validan el token en el handshake.
-- **Cola y partidas en memoria**: `matchmaking-service` y `match-service` deben ejecutarse en **una sola instancia** (suficiente para el MVP). Si el servidor se reinicia, las partidas en curso se pierden.
-- **PostgreSQL** es la única base de datos.
+---
+
+## Tecnologías
+
+| Área | Tecnología | Motivo |
+|---|---|---|
+| Lenguaje y entorno | Node.js 22 | Un solo lenguaje para todos los servicios; `fetch` y `node:test` nativos. |
+| Servicios HTTP | Express 5 | Ligero y conocido; suficiente para APIs REST pequeñas. |
+| Tiempo real | Socket.IO 4 | Salas, reconexión y eventos sobre WebSockets para el emparejamiento y el combate. |
+| Gateway | http-proxy-middleware, express-rate-limit | Proxy de REST y WebSockets desde un único puerto, con límite de peticiones. |
+| Autenticación | jsonwebtoken, bcryptjs | JWT sin estado y contraseñas con hash. |
+| Base de datos | PostgreSQL 16 (pg) | Modelo relacional con integridad referencial y transacciones para los resultados. |
+| Monorepo | npm workspaces, concurrently, nodemon | Dependencias compartidas y arranque de los 6 servicios con un comando. |
+| Contenedores | Docker, Docker Compose | Base de datos local reproducible e imagen única para la nube. |
+| Nube | Azure Container Apps, Azure Database for PostgreSQL, Azure Container Registry, Log Analytics | Contenedores administrados con HTTPS, base de datos administrada y monitoreo. |
+| Infraestructura como código | Terraform (azurerm 4.x) | Creación y destrucción reproducible de toda la infraestructura. |
 
 ---
 
 ## Requisitos
 
-| Herramienta | Versión | Para qué |
+| Herramienta | Versión | Uso |
 |---|---|---|
-| Node.js | **22 o superior** | Ejecutar los servicios (usa `fetch` nativo y `node:test`). |
+| Node.js | 22 o superior | Ejecutar los servicios. |
 | npm | 10 o superior | Instalar dependencias (workspaces). |
-| Docker + Docker Compose v2 | reciente | Levantar PostgreSQL. |
-| Git | cualquiera | Clonar el repositorio. |
-
-Comprueba tus versiones:
+| Docker y Docker Compose v2 | Reciente | Levantar PostgreSQL en local y construir la imagen. |
+| Git | Cualquiera | Clonar el repositorio. |
+| Azure CLI y Terraform | 2.60+ / 1.6+ | Solo para el despliegue en Azure. |
 
 ```bash
-node -v && npm -v && docker --version && docker compose version
+node -v
+npm -v
+docker --version
+docker compose version
 ```
 
 ---
 
-## Instalación paso a paso
+## Instalación local
 
 ```bash
-# 1. Clonar
+# 1. Clonar el repositorio
 git clone https://github.com/ProyectoArkana/arkana-backend.git
 cd arkana-backend
 
-# 2. Crear tu archivo de entorno
-cp .env.example .env
-#    Edita .env y cambia JWT_SECRET e INTERNAL_API_KEY por valores propios.
+# 2. Crear el archivo de entorno y definir secretos propios
+cp .env.example .env            # En PowerShell: Copy-Item .env.example .env
 
-# 3. Levantar PostgreSQL (crea las tablas desde init-db.sql)
+# 3. Levantar PostgreSQL en Docker (puerto 5433)
 docker compose up -d
 
-# 4. Instalar dependencias de todos los servicios
+# 4. Instalar las dependencias de todos los servicios
 npm install
 
-# 5. Cargar las cartas reales y sus chips NFC
-docker exec -i arkana_db psql -U arkana_admin -d arkana_db < seed-cartas.sql
+# 5. Crear el esquema y cargar el catálogo y los chips (idempotente)
+npm run db:migrate
 
-# 6. Arrancar los 6 servicios
+# 6. Arrancar los 6 servicios en modo desarrollo
 npm run dev
 ```
 
-Comprueba que todo está vivo: abre <http://localhost:3000/health>; debe responder `{"service":"api-gateway","status":"up"}`.
+Para comprobar que el servidor funciona, abre <http://localhost:3000/health>. Debe responder:
+
+```json
+{"service":"api-gateway","status":"up"}
+```
 
 ---
 
 ## Variables de entorno
 
-Todos los servicios leen **un único `.env` en la raíz** del monorepo. Parte de `.env.example`.
+Todos los servicios leen un único archivo `.env` en la raíz del monorepo. La plantilla es `.env.example`.
 
-| Variable | Por defecto | Descripción |
+| Variable | Valor por defecto | Descripción |
 |---|---|---|
-| `JWT_SECRET` | *(valor de desarrollo)* | Secreto para firmar los tokens. **Obligatorio en producción.** |
-| `INTERNAL_API_KEY` | *(valor de desarrollo)* | Clave con la que `matchmaking-service` pide salas a `match-service`. **Obligatoria en producción.** |
-| `DB_HOST` | `localhost` | Host de PostgreSQL. |
-| `DB_PORT` | `5433` | Puerto de PostgreSQL en tu máquina (ver nota abajo). |
-| `DB_USER` / `DB_PASSWORD` / `DB_NAME` | `arkana_admin` / `secretpassword` / `arkana_db` | Credenciales (coinciden con `docker-compose.yml`). |
-| `DATABASE_URL` | — | Alternativa a las cuatro anteriores: `postgres://usuario:clave@host:5432/base`. |
+| `NODE_ENV` | `development` | Con `production` se exige definir `JWT_SECRET` e `INTERNAL_API_KEY`. |
+| `JWT_SECRET` | Valor de desarrollo | Secreto para firmar los tokens. Obligatorio en producción. |
+| `INTERNAL_API_KEY` | Valor de desarrollo | Clave de la comunicación interna entre servicios. Obligatoria en producción. |
+| `DB_HOST` | `localhost` | Servidor de PostgreSQL. |
+| `DB_PORT` | `5433` en `.env.example` | Puerto de PostgreSQL. Docker Compose lo publica en el 5433. |
+| `DB_USER`, `DB_PASSWORD`, `DB_NAME` | `arkana_admin`, `secretpassword`, `arkana_db` | Credenciales; coinciden con `docker-compose.yml`. |
+| `DATABASE_URL` | - | Alternativa a las variables anteriores: `postgres://usuario:clave@host:5432/base`. |
+| `DB_SSL` | `false` | `true` para conexiones cifradas (obligatorio en Azure). |
+| `DB_SSL_STRICT` | `false` | `true` para validar además el certificado del servidor. |
+| `DB_POOL_MAX` | `5` | Conexiones máximas por servicio. |
 | `GATEWAY_PORT` | `3000` | Puerto del API Gateway. |
-| `AUTH_SERVICE_URL`, `USER_SERVICE_URL`, `CARD_SERVICE_URL`, `MATCHMAKING_SERVICE_URL`, `MATCH_SERVICE_URL` | `http://127.0.0.1:300X` | A dónde apunta el gateway para cada servicio. |
+| `AUTH_SERVICE_URL` ... `MATCH_SERVICE_URL` | `http://127.0.0.1:3001` ... `3005` | Direcciones internas a las que redirige el gateway. |
+| `TRUST_PROXY` | Sin definir | Número de proxies de confianza. Necesario detrás de un balanceador para que el límite de peticiones use la IP real del cliente. |
+| `MAX_COPIES_PER_CARD` | `2` | Veces que el mismo chip puede incluirse en un equipo (1 = sin repetir, 5 = sin límite). |
 | `DISCONNECT_GRACE_SECONDS` | `30` | Segundos que un jugador puede estar desconectado antes de perder la partida. |
+| `RUN_MIGRATIONS` | `true` | Solo en contenedor: con `false`, `start:cloud` no ejecuta las migraciones al arrancar. |
 
-Cada servicio usa su propio puerto (`AUTH_PORT=3001`, `USER_PORT=3002`, `CARD_PORT=3003`, `MATCHMAKING_PORT=3004`, `MATCH_PORT=3005`); los valores por defecto ya son esos.
+Cada servicio interno usa su propio puerto (`AUTH_PORT=3001`, `USER_PORT=3002`, `CARD_PORT=3003`, `MATCHMAKING_PORT=3004`, `MATCH_PORT=3005`). Los valores por defecto ya son esos.
 
-> **¿Por qué el puerto 5433?** PostgreSQL usa el 5432 por defecto, y muchas máquinas ya tienen uno instalado, lo que impide que el contenedor arranque (`address already in use`). Por eso el contenedor se publica en el **5433** (`5433:5432` en `docker-compose.yml`). Si tu 5432 está libre y prefieres usarlo, cambia ambos valores (`docker-compose.yml` y `DB_PORT`).
+El contenedor de PostgreSQL se publica en el **5433** en lugar del 5432 para evitar conflictos con instalaciones locales de PostgreSQL. Si el 5432 está libre y se prefiere usarlo, hay que cambiar tanto `docker-compose.yml` como `DB_PORT`.
 
 ---
 
-## Base de datos y cartas
+## Base de datos y catálogo de cartas
 
-La base corre en Docker (contenedor `arkana_db`). El esquema y las 10 cartas de ejemplo se crean desde `init-db.sql` **solo la primera vez** que se crea el volumen.
+### Modelo de datos
 
-```bash
-docker compose up -d      # levantar
-docker compose down       # detener (conserva los datos)
-docker compose down -v    # detener y BORRAR los datos (para recrear el esquema)
-```
+| Tabla | Contenido |
+|---|---|
+| `users` | `id` (UUID), `email`, `username`, `password_hash`, `wins`, `losses`. |
+| `cards` | Catálogo: nombre, elemento, `hp`, `mana`, `attack`, `defense`, `speed` y la habilidad (`skill_name`, `skill_mana_cost`, `skill_power`). Incluye campos solo visuales: `slug`, `art`, `rarity` (0 común a 3 legendaria), `lore` e `image_url`. |
+| `element_effectiveness` | Multiplicadores de daño entre elementos. |
+| `nfc_tags` | Chip físico (`nfc_id`) asociado a una carta del catálogo. No registra dueños. |
+| `user_gallery` | Cartas que cada usuario ha escaneado alguna vez. |
+| `match_history` | Resultados finales: jugadores, ganador y fecha. |
 
-Conectarte con `psql`:
+Elementos: `FUEGO`, `AGUA`, `AIRE`, `TIERRA`, `PLANTA`.
 
-```bash
-docker exec -it arkana_db psql -U arkana_admin -d arkana_db
-```
+### Scripts SQL
 
-Desde un cliente gráfico (DBeaver, TablePlus, pgAdmin): `localhost`, puerto `5433`, base `arkana_db`, usuario `arkana_admin`, contraseña `secretpassword`.
+`npm run db:migrate` ejecuta los siguientes archivos en orden. Todos son idempotentes (`IF NOT EXISTS` y `ON CONFLICT`), así que se pueden ejecutar tantas veces como se quiera sin duplicar datos.
 
-### Cartas reales (`seed-cartas.sql`)
+| Orden | Archivo | Contenido |
+|---|---|---|
+| 1 | `init-db.sql` | Esquema, tabla de efectividad elemental y 10 cartas de ejemplo. |
+| 2 | `seed-cartas.sql` | Las 6 cartas físicas del proyecto y sus chips NFC. |
+| 3 | `seed-cartas-v3.sql` | 33 cartas del diseño visual V3 y las columnas `slug`, `rarity` y `lore`. Lo genera `tools/gen_catalog.py`. |
+| 4 | `seed-arte-fisicas.sql` | Columna `art`: asocia cada carta física con su ilustración en la aplicación. |
 
-Carga las 6 cartas físicas del proyecto con sus chips. Se puede ejecutar varias veces: actualiza en lugar de duplicar.
+También se pueden cargar manualmente:
 
 ```bash
 docker exec -i arkana_db psql -U arkana_admin -d arkana_db < seed-cartas.sql
 ```
 
-| Chip (id impreso) | Carta | Elemento |
+### Chips registrados
+
+| Chip | Carta | Elemento |
 |---|---|---|
 | `9A8FD110` | Pájaro de Fuego | FUEGO |
 | `9A940C11` | Rabito | TIERRA |
@@ -171,183 +236,220 @@ docker exec -i arkana_db psql -U arkana_admin -d arkana_db < seed-cartas.sql
 | `4A7E1D11` | Zorrito | PLANTA |
 | `C3DE7996` | Jeff | AGUA |
 
-Si solo quieres tus cartas, borra las 10 de ejemplo (no afecta a las reales):
+### Registrar un chip nuevo
 
 ```bash
-docker exec -it arkana_db psql -U arkana_admin -d arkana_db -c "DELETE FROM cards WHERE name IN ('Lobo de Fuego','Zorro Volcánico','Tiburón Feroz','Delfín Oceánico','Águila del Viento','Halcón de Tormenta','Oso Continental','Rinoceronte de Roca','Jaguar Selvático','Serpiente Esmeralda');"
+npm run tag:register -- list                          # catálogo con id, slug y chips asociados
+npm run tag:register -- 04A1B2C3D4E5F6 3              # chip -> carta con id 3
+npm run tag:register -- 04A1B2C3D4E5F6 "Oso PoderOSO" # por nombre
+npm run tag:register -- 04A1B2C3D4E5F6 fenix_igneo    # por slug
 ```
 
-### Registrar una carta física nueva
+El UID se normaliza a hexadecimal en mayúsculas sin separadores (`04:a1:b2` se guarda como `04A1B2`). Para conocer el UID que lee un teléfono, puede usarse cualquier aplicación de lectura NFC.
 
-Vincula el UID de un chip con una carta del catálogo:
+### Administración de la base local
 
 ```bash
-npm run tag:register -- list                              # catálogo con sus ids
-npm run tag:register -- 04A1B2C3D4E5F6 3                  # chip -> carta con id 3
-npm run tag:register -- 04A1B2C3D4E5F6 "Oso PoderOSO"     # también por nombre
+docker compose up -d                                       # iniciar
+docker compose down                                        # detener conservando los datos
+docker compose down -v                                     # detener y borrar los datos
+docker exec -it arkana_db psql -U arkana_admin -d arkana_db  # consola SQL
 ```
 
-El UID se normaliza a **HEX en mayúsculas sin separadores** (`04:a1:b2` → `04A1B2`). Para saber qué UID lee tu teléfono, escanea la carta en la app: si no está registrada, el error de `POST /api/cards/scan` incluye el UID recibido.
+Con un cliente gráfico (DBeaver, pgAdmin): servidor `localhost`, puerto `5433`, base `arkana_db`, usuario `arkana_admin`, contraseña `secretpassword`.
 
 ---
 
-## Ejecución
+## Ejecución y scripts
 
-| Comando | Qué hace |
+| Comando | Descripción |
 |---|---|
 | `npm run dev` | Arranca los 6 servicios con recarga automática (nodemon). |
-| `npm start` | Arranca los 6 servicios sin recarga (producción). |
-| `npm run dev:gateway` · `dev:auth` · `dev:users` · `dev:cards` · `dev:queue` · `dev:match` | Arranca un solo servicio. |
-| `npm run tag:register -- …` | Registra chips NFC (ver arriba). |
-| `npm test` | Pruebas del motor de combate. |
+| `npm start` | Arranca los 6 servicios sin recarga. |
+| `npm run start:cloud` | Ejecuta las migraciones y arranca los 6 servicios en un solo proceso supervisor; es el punto de entrada del contenedor. |
+| `npm run dev:gateway`, `dev:auth`, `dev:users`, `dev:cards`, `dev:queue`, `dev:match` | Arranca un solo servicio. |
+| `npm run db:migrate` | Crea o actualiza el esquema y carga el catálogo y los chips. |
+| `npm run tag:register -- ...` | Registra chips NFC. |
+| `npm test` | Ejecuta las pruebas del motor de combate. |
 
-Comprobar cada servicio:
+Estado de cada servicio:
 
 ```bash
 for p in 3000 3001 3002 3003 3004 3005; do curl -s localhost:$p/health; echo; done
 ```
 
-Prueba rápida sin la app:
+Prueba rápida sin la aplicación:
 
 ```bash
-# Crear cuenta (devuelve un token)
-curl -s -X POST localhost:3000/api/auth/register -H 'Content-Type: application/json' \
+# Crear una cuenta (la respuesta incluye el token)
+curl -s -X POST http://localhost:3000/api/auth/register \
+  -H "Content-Type: application/json" \
   -d '{"username":"prueba","email":"prueba@test.com","password":"123456"}'
 
-# Escanear una carta con ese token
-curl -s -X POST localhost:3000/api/cards/scan \
-  -H "Authorization: Bearer <TOKEN>" -H 'Content-Type: application/json' \
+# Escanear una carta con el token obtenido
+curl -s -X POST http://localhost:3000/api/cards/scan \
+  -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
   -d '{"nfc_id":"9A8FD110"}'
 ```
 
----
-
-## Red, puertos y túneles
-
-El backend **no necesita túneles** para funcionar. Lo único que importa es que la app llegue al **puerto 3000** (API Gateway); los puertos 3001–3005 son internos.
-
-| Puerto | Servicio | ¿Debe ser accesible desde el celular? |
-|---|---|---|
-| 3000 | API Gateway (REST + WebSockets) | **Sí** |
-| 3001–3005 | Servicios internos | No |
-| 5433 | PostgreSQL (Docker) | No (solo tu PC) |
-
-Cómo conectar un **celular físico** con tu PC (se configura en la app, ver su README):
-
-1. **Por USB con ADB reverse (recomendado, más estable):**
-   ```bash
-   adb reverse tcp:3000 tcp:3000
-   ```
-   En la app, `HOST = 'localhost'`. No depende de la red ni del firewall.
-2. **Por Wi-Fi:** celular y PC en la misma red; en la app, `HOST` = IP de tu PC (`hostname -I`). Abre el puerto en el firewall si hace falta:
-   ```bash
-   sudo ufw allow 3000/tcp
-   ```
-3. **Fuera de tu red (demos, pruebas remotas):** un túnel público al puerto 3000, por ejemplo `ngrok http 3000` o `cloudflared tunnel --url http://localhost:3000`. Soportan WebSockets. En ese caso hay que ajustar `GATEWAY` en `src/api/config.ts` de la app a la URL `https` que entrega el túnel.
-
-> En producción usa **HTTPS/WSS** delante del gateway (proxy inverso) y no expongas los puertos internos.
-
----
-
-## Pruebas
-
-```bash
-npm test
-```
-
-Ejecuta 19 pruebas del motor de combate (`services/match-service/test/engine.test.js`), con una prueba por regla: fórmula de daño, mínimo 1, efectividad elemental, orden por velocidad, escudos, switch, fase de reemplazo, condición de victoria, abandono y anti-bloqueo de turnos. No requieren base de datos.
+En PowerShell se debe usar `curl.exe` en lugar de `curl`, o bien `Invoke-RestMethod`.
 
 ---
 
 ## API REST
 
-Todas las rutas van por el gateway (`http://HOST:3000`). Salvo `/api/auth/*`, requieren `Authorization: Bearer <jwt>`. Los errores responden `{ "error": "mensaje" }`.
+Todas las rutas pasan por el gateway. Excepto `/api/auth/*` y `/health`, requieren el encabezado `Authorization: Bearer <jwt>`. Los errores responden con el formato `{ "error": "mensaje" }`.
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| POST | `/api/auth/register` | `{username, email, password}` → `{user, token}` (201). 409 si el email o usuario ya existe. |
-| POST | `/api/auth/login` | `{email, password}` → `{user, token}`. 401 si las credenciales son inválidas. |
+| POST | `/api/auth/register` | `{username, email, password}` devuelve `{user, token}` (201). 409 si el correo o el usuario ya existen. |
+| POST | `/api/auth/login` | `{email, password}` devuelve `{user, token}`. 401 si las credenciales no son válidas. |
 | GET | `/api/users/me` | Perfil con `wins` y `losses`. |
-| GET | `/api/users/me/history?limit=20` | Resultados de las últimas partidas (`WIN`/`LOSS`, rival, fecha). |
+| GET | `/api/users/me/history?limit=20` | Últimas partidas: resultado (`WIN` o `LOSS`), rival y fecha. |
 | GET | `/api/cards` | Catálogo completo. |
 | GET | `/api/cards/:id` | Una carta del catálogo. |
-| POST | `/api/cards/scan` | `{nfc_id}` → valida el chip, devuelve la carta y la desbloquea en tu galería (`newly_unlocked`). 404 si el chip no está registrado (carta falsa). |
-| GET | `/api/cards/gallery` | Cartas que has escaneado alguna vez. |
+| POST | `/api/cards/scan` | `{nfc_id}`: valida el chip, devuelve la carta y la desbloquea en la galería (`newly_unlocked`). 404 si el chip no está registrado. |
+| GET | `/api/cards/gallery` | Cartas que el usuario ha escaneado. |
 | GET | `/api/cards/effectiveness` | Tabla de multiplicadores elementales. |
-| GET | `/health` | Estado del gateway (cada servicio tiene el suyo en su puerto). |
+| GET | `/health` | Estado del gateway. Cada servicio expone también `/health` en su puerto. |
 
-Validaciones de registro: usuario de 3 a 30 caracteres (letras, números o `_`), correo válido y contraseña de al menos 6 caracteres. Rate limit: 600 peticiones por 15 min por IP y 40 intentos por 15 min en `/api/auth`.
+Validaciones de registro: usuario de 3 a 30 caracteres (letras, números o guion bajo), correo válido y contraseña de al menos 6 caracteres. Los tokens expiran a los 7 días.
+
+Límites de peticiones por IP: 600 cada 15 minutos en `/api` y 40 intentos cada 15 minutos en `/api/auth`.
 
 ---
 
-## Protocolo de batalla (WebSockets)
+## Protocolo en tiempo real (WebSockets)
 
-Socket.IO a través del gateway. El JWT va en el handshake: `io(URL, { path, auth: { token }, transports: ['websocket'] })`.
+Se usa Socket.IO a través del gateway. El JWT se envía en el handshake:
 
-### Cola de emparejamiento — path `/ws/queue`
+```js
+io(GATEWAY_URL, { path: '/ws/battle', auth: { token }, transports: ['websocket'] });
+```
 
-| Cliente → servidor | Servidor → cliente |
+### Cola de emparejamiento (`/ws/queue`)
+
+| Cliente a servidor | Servidor a cliente |
 |---|---|
 | `join_queue` | `queue_joined {playersInQueue}` |
 | `leave_queue` | `queue_error {message}` |
 | | `match_found {matchId, opponent: {userId, username}}` |
 
-### Batalla — path `/ws/battle`
+### Batalla (`/ws/battle`)
 
-| Cliente → servidor | Descripción |
+| Cliente a servidor | Descripción |
 |---|---|
-| `match:join {matchId}` | Entra (o reentra tras una desconexión) a la sala. |
-| `picks:submit {nfcIds: [5]}` | Confirma el equipo; cada chip se valida contra `nfc_tags`. |
-| `battle:action {type}` | `attack`, `shield` o `switch` (con `toIndex`). |
+| `match:join {matchId}` | Entra a la sala, o vuelve a entrar tras una desconexión. |
+| `picks:submit {nfcIds: [5]}` | Confirma el equipo. Cada chip se valida contra `nfc_tags`. |
+| `battle:action {type, toIndex?}` | `attack`, `shield` o `switch` (con `toIndex`). |
 | `match:forfeit` | Abandona la partida. |
 
-| Servidor → cliente | Descripción |
+| Servidor a cliente | Descripción |
 |---|---|
-| `match:state` | Vista personalizada de la partida: estado, fase, turno, tus cartas, las del rival (desde que empieza la batalla), escudos, log y ganador. |
-| `match:error {code, message}` | Acción rechazada (`NO_MANA`, `NO_SHIELDS`, `UNKNOWN_CARD`, `BAD_DECK`, `ALREADY_CHOSEN`…). |
+| `match:state` | Vista personalizada de la partida: estado, fase, turno, cartas propias, cartas del rival (desde el inicio del combate), escudos, registro de eventos y ganador. |
+| `match:error {code, message}` | Acción rechazada, por ejemplo `NO_MANA`, `NO_SHIELDS`, `UNKNOWN_CARD`, `BAD_DECK`, `DUPLICATE_CARD` o `ALREADY_CHOSEN`. |
 
-Estados: `PICKING` → `IN_PROGRESS` (fases `CHOOSING` / `REPLACING`) → `FINISHED` (o `ABANDONED` si ambos se desconectan).
+Ciclo de estados de una partida: `PICKING`, luego `IN_PROGRESS` (fases `CHOOSING` y `REPLACING`) y por último `FINISHED`. Si ambos jugadores se desconectan, la partida termina como `ABANDONED`.
 
 ---
 
-## Reglas del juego implementadas
+## Reglas del juego
 
-Código en `services/match-service/src/game/engine.js` (módulo puro, sin sockets ni base de datos).
+Las reglas están en `services/match-service/src/game/engine.js`, un módulo puro sin sockets ni base de datos, cubierto por pruebas automatizadas.
 
-- **Equipo**: 5 cartas escaneadas en la fase Pick; una activa al frente, el resto en la banca.
-- **Turnos simultáneos** (estilo Pokémon): ambos eligen en secreto y el servidor resuelve en este orden: **1) switches, 2) escudos, 3) ataques por velocidad** (el más rápido primero; si deja fuera al rival, el ataque del rival no ocurre; empate de velocidad al azar).
-- **Escudos**: exactamente **2 por jugador y partida**. Bloquean el 100% del daño entrante de ese turno, sin importar el poder ni el elemento. Se gastan al activarse.
-- **Daño**: `Daño = (Poder de Ataque − Defensa del defensor) × Multiplicador elemental`, redondeado y con **mínimo 1** si el ataque conecta. *Poder de Ataque = ataque de la carta + poder de su habilidad.*
-- **Efectividad elemental**: ciclo **Agua > Fuego > Planta > Tierra > Aire > Agua** (×2 ventaja, ×0.5 desventaja, ×1 el resto). Se lee de la tabla `element_effectiveness`.
-- **Carta caída**: su dueño elige un reemplazo de la banca antes de continuar.
-- **Victoria**: gana quien deja a las 5 cartas rivales en 0 HP.
-- **Resultado**: al terminar se guarda **solo** el resultado en `match_history` y se actualizan `wins`/`losses`, todo en una transacción.
-- **Desconexión**: hay `DISCONNECT_GRACE_SECONDS` para reconectar; si no vuelve, gana el rival. Si se van ambos, la partida se cancela y no se guarda.
-
-### Decisiones que la especificación no definía
-
-Son constantes fáciles de ajustar en `engine.js`:
-
-1. **Turnos simultáneos**: es lo que da sentido al escudo ("anticipar" un ataque).
-2. **Maná**: cada carta empieza con su maná, la habilidad cuesta maná y la carta activa recupera `MANA_REGEN_PER_TURN = 1` por turno. Si un jugador no tiene ninguna acción posible (sin maná, sin escudos y sin banca) pierde el turno automáticamente, para que la partida nunca se bloquee.
-3. **Poder de Ataque** = `attack + skill_power`.
+- **Equipo.** 5 cartas escaneadas en la fase de selección: una activa y el resto en la banca. El mismo chip puede repetirse hasta `MAX_COPIES_PER_CARD` veces, y cada copia combate de forma independiente.
+- **Turnos simultáneos.** Ambos jugadores eligen en secreto. El servidor resuelve en este orden: cambios, escudos y ataques por velocidad. Si el más rápido deja fuera de combate al rival, el ataque del rival no ocurre; un empate de velocidad se decide al azar.
+- **Escudos.** Exactamente 2 por jugador y partida. Bloquean el 100 % del daño entrante de ese turno, sin importar el poder ni el elemento.
+- **Daño.** `Daño = (Poder de ataque - Defensa del defensor) x Multiplicador elemental`, redondeado y con un mínimo de 1 si el ataque conecta. El poder de ataque es el ataque de la carta más el poder de su habilidad.
+- **Efectividad elemental.** Ciclo Agua > Fuego > Planta > Tierra > Aire > Agua: x2 con ventaja, x0.5 con desventaja y x1 en el resto de los casos.
+- **Maná.** Cada habilidad cuesta maná, y la carta activa recupera 1 punto por turno. Si un jugador no tiene ninguna acción posible, pierde el turno automáticamente para que la partida no se bloquee.
+- **Carta caída.** Su dueño elige un reemplazo de la banca antes de continuar.
+- **Victoria.** Gana quien deja sin vida a las 5 cartas del rival. El resultado y las estadísticas se guardan en una sola transacción.
+- **Desconexión.** Hay `DISCONNECT_GRACE_SECONDS` para reconectar; si el jugador no vuelve, gana el rival.
 
 ---
 
-## Modelo de datos
+## Pruebas
 
-Seis tablas (`init-db.sql`):
+### Pruebas unitarias del motor de combate
 
-| Tabla | Contenido |
+```bash
+npm test
+```
+
+Ejecuta 22 pruebas con `node:test`. Hay una por regla: fórmula de daño, daño mínimo, efectividad elemental, orden por velocidad y empates, escudos, cambios, fase de reemplazo, maná, condición de victoria, abandono, prevención de bloqueos, datos visuales y copias del mismo chip. No requieren base de datos.
+
+### Prueba de extremo a extremo
+
+El flujo completo se verificó contra PostgreSQL 16 con los 6 servicios en ejecución:
+
+- registro, inicio de sesión y rechazo de peticiones sin token;
+- catálogo, efectividad, escaneo de chips válidos y falsos, y galería;
+- emparejamiento de dos jugadores y una partida completa por WebSockets con un chip repetido;
+- registro del resultado en el historial y actualización de victorias y derrotas.
+
+---
+
+## Despliegue en Azure
+
+La infraestructura se define con Terraform en `infra/terraform` y se despliega con un solo comando:
+
+```powershell
+az login
+powershell -ExecutionPolicy Bypass -File infra\deploy.ps1
+```
+
+Recursos que se crean:
+
+| Recurso | Función |
 |---|---|
-| `users` | `id` (UUID), `email`, `username`, `password_hash`, `wins`, `losses`. |
-| `cards` | Catálogo: nombre, elemento, `hp`, `mana`, `attack`, `defense`, `speed` y la habilidad (`skill_name`, `skill_mana_cost`, `skill_power`) en la misma tabla, más `image_url`. |
-| `element_effectiveness` | Multiplicadores de daño entre elementos. |
-| `nfc_tags` | Chip físico (`nfc_id`) → carta del catálogo. **Sin dueños**: solo valida que existe. |
-| `user_gallery` | Cartas que cada usuario ha escaneado. |
-| `match_history` | Solo resultados finales: jugadores, ganador y fecha. |
+| Azure Container Apps | Ejecuta la imagen del backend con HTTPS y WebSockets; una réplica. |
+| Azure Database for PostgreSQL Flexible Server 16 | Base de datos administrada, con conexión cifrada y respaldos de 7 días. |
+| Azure Container Registry | Almacena las imágenes Docker versionadas. |
+| Log Analytics | Centraliza los registros de los contenedores. |
 
-Elementos: `FUEGO`, `AGUA`, `AIRE`, `TIERRA`, `PLANTA`.
+El script construye la imagen con el `Dockerfile` de la raíz, la publica en el registro y aplica Terraform. Al terminar imprime la URL pública del API. Al arrancar, el contenedor ejecuta las migraciones de forma automática.
+
+Si la suscripción no ofrece PostgreSQL en la región principal, la base de datos puede crearse en otra región:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\find-db-region.ps1
+powershell -ExecutionPolicy Bypass -File infra\deploy.ps1 -DbLocation centralus
+```
+
+Operación y retiro de la infraestructura:
+
+```powershell
+powershell -File infra\logs.ps1                                         # registros en vivo
+powershell -ExecutionPolicy Bypass -File infra\destroy.ps1 -DbLocation centralus   # eliminar todo
+```
+
+La guía completa, con el diagrama de infraestructura y las decisiones de diseño, está en [`infra/README.md`](infra/README.md).
+
+---
+
+## Conexión desde la aplicación móvil
+
+La aplicación solo necesita llegar al API Gateway. Se configura en `ArkanaMobile/src/api/config.ts`:
+
+| Escenario | Configuración |
+|---|---|
+| Nube (Azure) | `CLOUD_URL = 'https://<api_url de Terraform>'`. Funciona desde cualquier red. |
+| Local por USB | `CLOUD_URL = ''`, `HOST = 'localhost'` y `adb reverse tcp:3000 tcp:3000`. |
+| Local por Wi-Fi | `CLOUD_URL = ''` y `HOST` con la IP de la computadora. Ambos equipos en la misma red y el puerto 3000 permitido en el firewall. |
+
+Los puertos 3001 a 3005 y el de PostgreSQL son internos y no deben exponerse.
+
+---
+
+## Seguridad
+
+- Contraseñas almacenadas con hash (bcrypt) y tokens JWT con expiración.
+- En producción, el servidor no arranca sin `JWT_SECRET` ni `INTERNAL_API_KEY`.
+- Identidad tomada siempre del token, nunca de datos enviados por el cliente.
+- Límite de peticiones por IP, con un límite más estricto en autenticación.
+- En Azure: HTTPS obligatorio, conexión cifrada a PostgreSQL, firewall de la base limitado a servicios de Azure, secretos generados por Terraform y almacenados como secretos del Container App, y contenedor sin privilegios de administrador.
+- `.env`, `*.tfstate` y `.terraform/` están excluidos del control de versiones.
 
 ---
 
@@ -355,24 +457,38 @@ Elementos: `FUEGO`, `AGUA`, `AIRE`, `TIERRA`, `PLANTA`.
 
 ```
 arkana-backend/
-├── docker-compose.yml        # PostgreSQL (puerto 5433)
-├── init-db.sql               # Esquema + efectividad elemental + 10 cartas de ejemplo
-├── seed-cartas.sql           # Cartas reales + chips NFC
-├── .env.example              # Plantilla de variables de entorno
-├── package.json              # Workspaces y scripts
+├── Dockerfile                  # Imagen única con los 6 servicios
+├── docker-compose.yml          # PostgreSQL local (puerto 5433)
+├── init-db.sql                 # Esquema, efectividad y cartas de ejemplo
+├── seed-cartas.sql             # Cartas físicas y chips NFC
+├── seed-cartas-v3.sql          # Catálogo V3 (generado)
+├── seed-arte-fisicas.sql       # Arte de las cartas físicas
+├── .env.example                # Plantilla de variables de entorno
+├── package.json                # Workspaces y scripts
+├── infra/
+│   ├── README.md               # Guía de despliegue en Azure
+│   ├── deploy.ps1              # Construye, publica y despliega
+│   ├── destroy.ps1             # Elimina la infraestructura
+│   ├── find-db-region.ps1      # Busca regiones con PostgreSQL disponible
+│   ├── logs.ps1                # Registros en vivo
+│   └── terraform/              # main.tf, variables.tf, outputs.tf, versions.tf
 ├── scripts/
-│   └── register-tag.js       # Herramienta para registrar chips NFC
+│   ├── migrate.js              # Ejecuta los scripts SQL en orden
+│   ├── start-cloud.js          # Supervisor del contenedor
+│   └── register-tag.js         # Registro de chips NFC
+├── tools/
+│   └── gen_catalog.py          # Genera seed-cartas-v3.sql desde el diseño V3
 ├── packages/
-│   └── shared/               # Pool de BD, JWT, .env, UID NFC, middleware común
+│   └── shared/                 # Base de datos, JWT, entorno, utilidades
 └── services/
-    ├── api-gateway/          # Proxy, JWT, rate limit, WebSockets
-    ├── auth-service/         # Registro y login
-    ├── user-service/         # Perfil e historial
-    ├── card-service/         # Catálogo, escaneo NFC, galería
-    ├── matchmaking-service/  # Cola de emparejamiento
-    └── match-service/        # Motor de combate, sockets, pruebas
-        ├── src/game/         # engine.js (reglas), manager.js (ciclo de vida), view.js
-        └── test/             # engine.test.js
+    ├── api-gateway/            # Proxy, JWT, límites de peticiones, WebSockets
+    ├── auth-service/           # Registro e inicio de sesión
+    ├── user-service/           # Perfil e historial
+    ├── card-service/           # Catálogo, escaneo NFC, galería
+    ├── matchmaking-service/    # Cola de emparejamiento
+    └── match-service/          # Motor de combate, sockets y pruebas
+        ├── src/game/           # engine.js (reglas), manager.js, view.js
+        └── test/               # engine.test.js
 ```
 
 ---
@@ -381,22 +497,47 @@ arkana-backend/
 
 | Síntoma | Causa y solución |
 |---|---|
-| `No such container: arkana_db` | Nunca se creó. Ejecuta `docker compose up -d` dentro del repo. |
-| `container ... is not running` | Está detenido. `docker logs arkana_db --tail 30` muestra el motivo; luego `docker compose up -d`. |
-| `ports are not available … 5432 … address already in use` | Otro PostgreSQL usa ese puerto. Usa el **5433** como indica este README, o detén el otro (`sudo systemctl stop postgresql`). |
-| `relation "users" does not exist` | La base se creó sin el esquema. `docker compose down -v && docker compose up -d`, vuelve a cargar el seed y reinicia los servicios. |
-| `ECONNREFUSED 127.0.0.1:5433` | La base no está levantada o `DB_PORT` no coincide con el puerto publicado. |
-| El gateway responde `401` | Falta el header `Authorization: Bearer <token>` o el token expiró (duran 7 días). |
-| `Carta no reconocida` al escanear | El chip no está en `nfc_tags`. Carga `seed-cartas.sql` o registra el UID con `npm run tag:register`. Si el UID que lee el teléfono difiere del impreso, registra el que lee el teléfono. |
-| `Ya tienes una partida en curso` | Cerraste la app en mitad de una partida. Se libera sola tras `DISCONNECT_GRACE_SECONDS` (30 s). |
-| `JWT_SECRET es obligatorio en producción` | Con `NODE_ENV=production` hay que definir `JWT_SECRET` e `INTERNAL_API_KEY` en `.env`. |
-| `npm audit` reporta vulnerabilidades en `braces` | Vienen de `nodemon` y del proxy, son de herramientas de desarrollo y no se explotan con entrada de usuarios. |
+| `ECONNREFUSED 127.0.0.1:5432` | `DB_PORT` no coincide con el puerto publicado por Docker. Usar `DB_PORT=5433` en `.env`. |
+| `No such container: arkana_db` | El contenedor no existe. Ejecutar `docker compose up -d` en la raíz del repositorio. |
+| `address already in use` en el puerto 5432 | Otro PostgreSQL usa ese puerto. Mantener el 5433 o detener el otro servicio. |
+| `relation "users" does not exist` | Falta el esquema. Ejecutar `npm run db:migrate`. |
+| El gateway responde 401 | Falta el encabezado `Authorization: Bearer <token>` o el token expiró. |
+| `Carta no reconocida` al escanear | El chip no está en `nfc_tags`. Registrarlo con `npm run tag:register`. |
+| `Ya tienes una partida en curso` | La aplicación se cerró durante una partida. Se libera tras `DISCONNECT_GRACE_SECONDS`. |
+| `JWT_SECRET es obligatorio en producción` | Con `NODE_ENV=production` hay que definir `JWT_SECRET` e `INTERNAL_API_KEY`. |
+| Azure: `The value of the 'Version' should be in: []` | La suscripción no ofrece PostgreSQL en esa región. Usar `find-db-region.ps1` y `-DbLocation`. |
+| Azure: el API no responde | Revisar los registros con `infra\logs.ps1`. El primer arranque tarda en ejecutar las migraciones. |
 
 ---
 
 ## Flujo de trabajo con Git
 
-- `main`: versión estable.
-- `develop`: integración. Las ramas de trabajo (`feat/…`, `fix/…`) salen de `develop` y vuelven por Pull Request.
-- Flujo de release: `develop` → Pull Request → `main`.
-- Convención de commits: `feat:`, `fix:`, `docs:`, `test:`, `ci:`, `refactor:`.
+- `main`: versión estable y desplegada.
+- `develop`: rama de integración.
+- Ramas de trabajo por integrante o funcionalidad (`Marcos-Dev`, `feat/...`, `fix/...`), integradas mediante Pull Request.
+
+Los mensajes de commit siguen la convención [Conventional Commits](https://www.conventionalcommits.org/es/v1.0.0/):
+
+| Prefijo | Uso |
+|---|---|
+| `feat:` | Nueva funcionalidad. |
+| `fix:` | Corrección de un error. |
+| `refactor:` | Cambio interno sin alterar el comportamiento. |
+| `test:` | Pruebas. |
+| `docs:` | Documentación. |
+| `build:` | Dependencias, Docker o empaquetado. |
+| `ci:` | Integración y despliegue continuos o infraestructura. |
+| `chore:` | Mantenimiento general. |
+
+---
+
+## Limitaciones conocidas y trabajo futuro
+
+| Limitación | Impacto | Mejora propuesta |
+|---|---|---|
+| Partidas y cola en memoria | No se puede escalar a más de una réplica; un reinicio cancela las partidas en curso. | Mover el estado a Redis y usar el adaptador de Socket.IO para varias instancias. |
+| Los 6 servicios en un contenedor | Despliegue sencillo, pero los servicios escalan juntos. | Un Container App por servicio, con comunicación interna en la red del entorno. |
+| Credenciales del registro de imágenes | Se usan las credenciales de administrador del ACR. | Identidad administrada con el rol AcrPull. |
+| Estado de Terraform local | Solo lo tiene quien despliega. | Backend remoto en Azure Storage con bloqueo de estado. |
+| Sin canalización CI/CD | Las pruebas y el despliegue se ejecutan manualmente. | GitHub Actions para ejecutar las pruebas y desplegar desde `main`. |
+| Sin renovación de tokens | Al expirar el token (7 días) hay que iniciar sesión otra vez. | Tokens de renovación con rotación. |

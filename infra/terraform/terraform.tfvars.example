@@ -1,0 +1,5 @@
+# Copia a terraform.tfvars si quieres cambiar algo (opcional; deploy.ps1 funciona sin él)
+location            = "eastus2"
+resource_group_name = "rg-arkana-tcg"
+max_copies_per_card = 2
+# admin_ip          = "201.123.45.67"   # tu IP pública para entrar a PostgreSQL con DBeaver

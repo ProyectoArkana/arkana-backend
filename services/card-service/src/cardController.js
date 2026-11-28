@@ -3,7 +3,8 @@ const { getPool, normalizeNfcId, serverError } = require('@arkana/shared');
 const pool = getPool();
 
 const CARD_COLUMNS = `c.id, c.name, c.element, c.hp, c.mana, c.attack, c.defense, c.speed,
-                      c.skill_name, c.skill_mana_cost, c.skill_power, c.image_url`;
+                      c.skill_name, c.skill_mana_cost, c.skill_power, c.image_url,
+                      c.slug, c.rarity, c.lore, c.art`; // slug/rarity/lore: solo visual
 
 // Catálogo completo (el "diccionario" central de cartas)
 exports.listCatalog = async (req, res) => {

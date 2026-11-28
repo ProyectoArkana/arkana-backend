@@ -2,7 +2,7 @@
 // - Nunca se envía el nfc_id de las cartas (evita que el rival clone el chip).
 // - Las cartas del rival se revelan cuando empieza la batalla.
 // - La acción que eligió el rival este turno NO se envía; solo si ya eligió (`hasChosen`).
-const { DECK_SIZE, SHIELDS_PER_PLAYER } = require('./engine');
+const { DECK_SIZE, SHIELDS_PER_PLAYER, maxCopiesPerCard } = require('./engine');
 
 const cardView = (c) => ({
   cardId: c.cardId,
@@ -19,6 +19,9 @@ const cardView = (c) => ({
   skillManaCost: c.skillManaCost,
   skillPower: c.skillPower,
   imageUrl: c.imageUrl,
+  slug: c.slug,
+  art: c.art,
+  rarity: c.rarity,
   fainted: c.fainted,
 });
 
@@ -47,6 +50,7 @@ function toView(match, userId) {
     winnerId: match.winnerId,
     endReason: match.endReason,
     deckSize: DECK_SIZE,
+    maxCopies: maxCopiesPerCard(), // veces que se puede repetir el mismo chip en el equipo
     maxShields: SHIELDS_PER_PLAYER,
     me: playerView(me, true),
     opponent: playerView(opponent, battleStarted),

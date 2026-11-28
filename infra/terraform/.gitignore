@@ -1,0 +1,8 @@
+# Estado y planes de Terraform: contienen contraseñas, NUNCA subir a GitHub
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+*.auto.tfvars
+terraform.tfvars
