@@ -19,6 +19,10 @@ const URLS = {
 };
 
 app.disable('x-powered-by');
+
+// Detrás del balanceador de Azure Container Apps la IP real del cliente viene en X-Forwarded-For.
+// Sin esto el límite de peticiones contaría a TODOS los jugadores como una sola IP.
+if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
 app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'] }));
 
 // Seguridad: la identidad SOLO la pone este gateway a partir del JWT.
