@@ -292,3 +292,43 @@ test('si ambos quedan sin acciones tras un turno, el juego avanza solo hasta que
   assert.equal(m.log.filter((l) => /pierde el turno/.test(l.text)).length, 4); // 2 jugadores x 2 turnos
   assert.equal(m.status, 'IN_PROGRESS');
 });
+
+/* ------------------------------- Datos visuales ------------------------------- */
+
+test('slug y rareza viajan con la carta pero no cambian el daño', () => {
+  const plain = E.makeBattleCard(row());
+  const fancy = E.makeBattleCard(row({ slug: 'fenix_igneo', rarity: 3 }));
+  assert.equal(fancy.slug, 'fenix_igneo');
+  assert.equal(fancy.rarity, 3);
+  assert.equal(plain.slug, null);
+  assert.equal(plain.rarity, 0);
+  const def = E.makeBattleCard(row());
+  assert.equal(E.calcDamage(fancy, def, 1), E.calcDamage(plain, def, 1));
+});
+
+/* ---------------------------- Copias del mismo chip ---------------------------- */
+
+test('el mismo chip puede ir hasta MAX_COPIES_PER_CARD veces (2 por defecto)', () => {
+  const prev = process.env.MAX_COPIES_PER_CARD;
+  delete process.env.MAX_COPIES_PER_CARD;
+  assert.equal(E.maxCopiesPerCard(), 2);
+  assert.doesNotThrow(() => E.checkCopies(['A', 'A', 'B', 'C', 'D']));
+  assert.throws(() => E.checkCopies(['A', 'A', 'A', 'B', 'C']), { code: 'DUPLICATE_CARD' });
+
+  process.env.MAX_COPIES_PER_CARD = '1';
+  assert.throws(() => E.checkCopies(['A', 'A', 'B', 'C', 'D']), { code: 'DUPLICATE_CARD' });
+
+  process.env.MAX_COPIES_PER_CARD = '5';
+  assert.doesNotThrow(() => E.checkCopies(['A', 'A', 'A', 'A', 'A']));
+
+  if (prev === undefined) delete process.env.MAX_COPIES_PER_CARD;
+  else process.env.MAX_COPIES_PER_CARD = prev;
+});
+
+test('dos copias del mismo chip son cartas independientes en batalla', () => {
+  const r = row({ id: 7, name: 'Rabito' });
+  const a = E.makeBattleCard(r);
+  const b = E.makeBattleCard(r);
+  a.hp = 0;
+  assert.notEqual(b.hp, 0);
+});
